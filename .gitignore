@@ -1,0 +1,16 @@
+# Ignore YOLO model weights in original location
+runs/detect/train5/weights/
+
+# Ignore temporary files
+*.jpg
+*.tmp
+
+# Ignore Python cache files
+__pycache__/
+*.pyc
+
+# Ignore virtual environments (if any)
+venv/
+env/
+
+

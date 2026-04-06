@@ -1,0 +1,142 @@
+import streamlit as st
+import pandas as pd
+import cv2
+import numpy as np
+import tempfile
+from pathlib import Path
+from ultralytics import YOLO
+import os
+
+# === Streamlit App Config ===
+st.set_page_config(page_title="Parking Slot Occupancy Detection", layout="wide")
+st.title("🚗 Parking Slot Occupancy Detection")
+st.write("➡️ Upload an image with **less than 100 parking slots** for best results.")
+
+# === Cache model loading to reduce boot time ===
+@st.cache_resource
+def load_model():
+    return YOLO("weights/best.pt")
+
+# === Load YOLO model with spinner ===
+with st.spinner("Loading model..."):
+    try:
+        model = load_model()
+        st.success("✅ YOLO model loaded successfully")
+    except Exception as e:
+        st.error(f"❌ Failed to load model: {e}")
+        st.stop()
+
+# === Default Images ===
+default_images = {
+    "Default Image-1": "images/26.png",
+    "Default Image-2": "images/P2.png",
+    "Default Image-3": "images/13.png",
+    "Default Image-4": "images/Screenshot 2025-05-22 161130.png",
+}
+
+st.write("### 🖼 Choose a Default Image")
+cols = st.columns(4)
+buttons = []
+for i, (label, path) in enumerate(default_images.items()):
+    with cols[i]:
+        if Path(path).exists():
+            img = cv2.imread(path)
+            if img is not None:
+                img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                st.image(img_rgb, caption=label)
+            else:
+                st.error(f"Failed to load: {path}")
+        else:
+            st.error(f"Missing: {path}")
+        buttons.append(st.button(f"Use {label}"))
+
+# === Upload Custom Image ===
+uploaded_file = st.file_uploader("📤 Upload a custom parking lot image", type=["jpg", "jpeg", "png"])
+
+# === Determine which image to use ===
+image_path = None
+if sum(buttons) + (uploaded_file is not None) > 1:
+    st.warning("⚠️ Please choose only one input: a default image OR a new upload.")
+elif uploaded_file:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+        tmp.write(uploaded_file.read())
+        image_path = tmp.name
+    st.info("✅ Using uploaded image.")
+else:
+    for i, pressed in enumerate(buttons):
+        if pressed:
+            image_path = list(default_images.values())[i]
+            st.info(f"✅ Using {list(default_images.keys())[i]}")
+            break
+
+# === Detection and Result Display ===
+if image_path:
+    img = cv2.imread(image_path)
+    if img is None:
+        st.error("❌ Could not read image.")
+    else:
+        with st.spinner("Running detection..."):
+            try:
+                img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                img_resized = cv2.resize(img_rgb, (640, 640))
+                results = model(img_resized, conf=0.1, iou=0.4)
+                boxes = results[0].boxes
+
+                if boxes is None or len(boxes) == 0:
+                    st.warning("⚠️ No parking slots detected.")
+                    st.image(img_rgb, caption="Input Image (No Detections)")
+                else:
+                    classes = boxes.cls.cpu().numpy().astype(int)
+                    confidences = boxes.conf.cpu().numpy()
+                    coordinates = boxes.xyxy.cpu().numpy()
+
+                    valid = confidences >= 0.3
+                    classes = classes[valid]
+                    confidences = confidences[valid]
+                    coordinates = coordinates[valid]
+
+                    if len(classes) == 0:
+                        st.warning("⚠️ All detections were low confidence (< 0.3).")
+                        st.image(img_rgb, caption="No valid detections")
+                    else:
+                        img_display = cv2.resize(img, (640, 640))
+                        for box, cls, conf in zip(coordinates, classes, confidences):
+                            x1, y1, x2, y2 = map(int, box)
+                            color = (0, 255, 0) if cls == 0 else (0, 0, 255)
+                            label = f"{'free' if cls == 0 else 'occupied'} ({conf:.2f})"
+                            cv2.rectangle(img_display, (x1, y1), (x2, y2), color, 2)
+                            cv2.putText(img_display, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
+                        st.image(cv2.cvtColor(img_display, cv2.COLOR_BGR2RGB), caption="🟢 Detection Results")
+
+                        df = pd.DataFrame({
+                            "slot_id": range(1, len(classes) + 1),
+                            "status": ["occupied" if c == 1 else "free" for c in classes],
+                            "confidence": confidences
+                        })
+
+                        st.download_button(
+                            "📥 Download Results as CSV",
+                            data=df.to_csv(index=False).encode("utf-8"),
+                            file_name="parking_slots_results.csv",
+                            mime="text/csv"
+                        )
+
+                        col1, col2, col3 = st.columns(3)
+                        col1.metric("Total Slots", len(classes))
+                        col2.metric("Occupied", (classes == 1).sum())
+                        col3.metric("Free", (classes == 0).sum())
+
+                        st.write("### 🔍 Detected Slots Summary")
+                        for i, (cls, conf, box) in enumerate(zip(classes, confidences, coordinates)):
+                            status = "free" if cls == 0 else "occupied"
+                            st.write(f"Slot {i+1}: {status}, Confidence: {conf:.2f}, Box: {box}")
+            except Exception as e:
+                st.error(f"❌ Detection failed: {str(e)}")
+
+    # Clean up uploaded image
+    if uploaded_file and image_path and Path(image_path).exists():
+        try:
+            os.unlink(image_path)
+        except Exception as e:
+            st.warning(f"⚠️ Temp file cleanup failed: {str(e)}")

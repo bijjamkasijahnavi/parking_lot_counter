@@ -12,5 +12,9 @@ __pycache__/
 # Ignore virtual environments (if any)
 venv/
 env/
-
+*.pt
+runs/
+PKLot_dataset/
+__pycache__/
+*.pyc
 
